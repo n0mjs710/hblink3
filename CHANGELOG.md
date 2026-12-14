@@ -5,6 +5,17 @@ baseline of the current state rather than enumerating the project's full history
 
 ## [Unreleased]
 
+### `UNIT` now applies to OpenBridge systems
+
+A private call arriving over an OpenBridge system not listed in `UNIT` is now
+refused, logged as `UNIT CALL NOT FORWARDED`, as it already was for HBP systems.
+Before, such calls were forwarded anyway. A call to a subscriber the router had not
+yet located raised an exception: its first frame was lost and the rest of the call
+went wherever the system's previous private call had gone.
+
+**Action required** to keep private calls flowing over OpenBridge: add the
+OpenBridge system to `UNIT` in `rules.py`.
+
 ### Private calls from OpenBridge reach repeaters again
 
 A private (unit) call arriving over OpenBridge was forwarded to HBP systems as a

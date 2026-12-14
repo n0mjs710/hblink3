@@ -656,7 +656,13 @@ class routerOBP(OPENBRIDGE):
         if _call_type == 'group':
             self.group_received(_peer_id, _rf_src, _dst_id, _seq, _slot, _frame_type, _dtype_vseq, _stream_id, _data)
         elif _call_type == 'unit':
-            self.unit_received(_peer_id, _rf_src, _dst_id, _seq, _slot, _frame_type, _dtype_vseq, _stream_id, _data)
+            # Same rule as routerHBP: UNIT lists the systems that take part in
+            # private calls, so one not in it originates none. unit_received also
+            # relies on this when it removes this system from the UNIT flood list.
+            if self._system not in UNIT:
+                logger.error('(%s) *UNIT CALL NOT FORWARDED* UNIT calling is disabled for this system (INGRESS)', self._system)
+            else:
+                self.unit_received(_peer_id, _rf_src, _dst_id, _seq, _slot, _frame_type, _dtype_vseq, _stream_id, _data)
         elif _call_type == 'vcsbk':
             logger.debug('CSBK recieved, but HBlink does not process them currently')
         else:

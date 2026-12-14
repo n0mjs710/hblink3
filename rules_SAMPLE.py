@@ -100,6 +100,8 @@ XLX_BRIDGES = {
 
 '''
 UNIT: system names that should bridge unit-to-unit (individual/private) calls to each other.
+A system not listed here does not originate private calls: they are logged as
+"UNIT CALL NOT FORWARDED" and dropped. This applies to OpenBridge systems too.
 '''
 
 UNIT = ['ONE', 'TWO']
