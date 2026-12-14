@@ -5,6 +5,15 @@ baseline of the current state rather than enumerating the project's full history
 
 ## [Unreleased]
 
+### Private calls from OpenBridge reach repeaters again
+
+A private (unit) call arriving over OpenBridge was forwarded to HBP systems as a
+53-byte DMRD packet, because OpenBridge frames carry no BER/RSSI trailer. Current
+DMRGateway drops DMRD packets shorter than 55 bytes, so those calls never reached
+repeaters behind it. Every OpenBridge frame now gets the two bytes as 0x00/0x00
+("no reading") when it arrives, and they are removed again before a frame is sent
+out over OpenBridge. Group calls from OpenBridge were not affected.
+
 ### XLX configuration errors stop at startup
 
 A system with the older `XLXMODULE` setting logged in to xlxd normally but never

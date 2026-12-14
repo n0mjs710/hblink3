@@ -167,6 +167,9 @@ class OPENBRIDGE(asyncio.DatagramProtocol):
             # Default False keeps the spec-conventional behavior.
             if not self._config['PRESERVE_SOURCE_PEER']:
                 _packet = b''.join([_packet[:11], self._config['NETWORK_ID'], _packet[15:]])
+            # OpenBridge DMRD has no BER/RSSI trailer: drop bytes 53-54 before the
+            # HMAC goes on. The mirror of the padding in datagram_received.
+            _packet = _packet[:53]
             _packet = b''.join([_packet, (hmac_new(self._config['PASSPHRASE'],_packet,sha1).digest())])
             self.transport.sendto(_packet, (self._config['TARGET_IP'], self._config['TARGET_PORT']))
         else:
@@ -182,6 +185,11 @@ class OPENBRIDGE(asyncio.DatagramProtocol):
             _ckhs = hmac_new(self._config['PASSPHRASE'],_data,sha1).digest()
 
             if compare_digest(_hash, _ckhs) and _sockaddr == self._config['TARGET_SOCK']:
+                # OpenBridge DMRD has no BER/RSSI trailer. Add it as 0x00/0x00 ("no
+                # reading") so the frame is the 55-byte HBP form from here on and can
+                # be forwarded to an HBP system unchanged; current DMRGateway drops
+                # a 53-byte DMRD. send_system strips it again on the way out.
+                _data = b''.join([_data, b'\x00\x00'])
                 _peer_id = _data[11:15]
                 _seq = _data[4]
                 _rf_src = _data[5:8]

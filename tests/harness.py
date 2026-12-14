@@ -134,6 +134,10 @@ class World:
         """Drive one DMRD frame into src's routing entry point."""
         data = mk_dmrd(seq, rf_src, dst, peer, slot, call_type,
                        frame_type, dtype_vseq, stream_id, ber=ber, rssi=rssi)
+        # OpenBridge DMRD has no BER/RSSI trailer; OPENBRIDGE.datagram_received
+        # adds 0x00/0x00 before dmrd_received. Feed OBP sources the same way.
+        if self.CONFIG['SYSTEMS'][src]['MODE'] == 'OPENBRIDGE':
+            data = data[:53] + b'\x00\x00'
         bridge.systems[src].dmrd_received(
             peer, rf_src, dst, seq, slot, call_type,
             frame_type, dtype_vseq, stream_id, data)
