@@ -5,6 +5,31 @@ baseline of the current state rather than enumerating the project's full history
 
 ## [Unreleased]
 
+### DMRC logins only on a `LOGIN: DMRC` system
+
+MMDVMHost's `DMRC` packet is its link to a DMRGateway on the same machine
+(`Type=Gateway`): no password, no challenge. Every `SERVER` system used to accept
+it as a login, alongside password logins. Anyone who could forge a source address
+could register a `REG_ACL`-permitted ID and send traffic, and a forged `DMRC` could
+keep alive a repeater that had logged in with the passphrase.
+
+A `SERVER` system now has `LOGIN: HBP` (the default) or `LOGIN: DMRC`, never both.
+An `HBP` system refuses `DMRC` packets. A `DMRC` system takes only `DMRC` logins,
+and HBlink3 warns at startup that it is unauthenticated, and louder still if its
+`REG_ACL` does not list the permitted IDs. On a `DMRC` system:
+
+- A repeater's 10 s `DMRC` re-send is its keepalive. Before, on a full system, it was
+  refused as a second repeater, and the repeater logged in again every ~20 s (#5,
+  fix from #6).
+- A new port on the same address is followed. A new IP address can't take a repeater
+  over: the repeater logs in again from there once the old registration times out.
+
+`LOGIN: DMRC` is strongly discouraged; see CONFIGURING.md.
+
+**Action required** only if MMDVMHost repeaters connect to you in `Type=Gateway`
+mode. Move them to DMRGateway or `Type=Direct` with the passphrase, or, if you must,
+give them their own system with `LOGIN: DMRC`.
+
 ### `UNIT` now applies to OpenBridge systems
 
 A private call arriving over an OpenBridge system not listed in `UNIT` is now

@@ -128,12 +128,49 @@ You are the Server; Clients (repeaters, hotspots, or another HBlink acting as a 
 | `MAX_REPEATERS` | Cap on simultaneously logged-in Clients. |
 | `IP` | Local bind address (`0.0.0.0` = all interfaces). |
 | `PORT` | Local UDP port Clients connect to. |
-| `PASSPHRASE` | Shared login secret Clients must present. |
+| `LOGIN` | Optional. `HBP` (the default) is the normal homebrew login with `PASSPHRASE`. `DMRC` takes MMDVMHost's unauthenticated DMRGateway link instead and is **strongly discouraged**; see [below](#login-dmrc-mmdvmhost-gateway-mode-logins-discouraged). |
+| `PASSPHRASE` | Shared login secret Clients must present. Not used, and may be left out, on a `LOGIN: DMRC` system. |
 | `GROUP_HANGTIME` | Seconds a slot stays reserved to the current talkgroup after a transmission – slow replies aren't lost to contention. |
 | `USE_ACL` | Enable this system's own ACLs. |
 | `REG_ACL` | Which radio IDs may register to this Server. |
 | `SUB_ACL` | Subscriber ACL for this system. |
 | `TGID_TS1_ACL` / `TGID_TS2_ACL` | Per-timeslot talkgroup ACLs for this system. |
+
+#### `LOGIN: DMRC`: MMDVMHost Gateway-mode logins (discouraged)
+
+> 🛑 **Don't use this unless you have no other choice.** A `LOGIN: DMRC` system has
+> **no authentication**. Anyone who can send a UDP packet with a forged source address can
+> register any radio ID your `REG_ACL` allows and inject traffic into your bridges, without
+> ever receiving a reply. Radio IDs are public.
+
+MMDVMHost has two ways to send DMR to a network:
+
+- **`Type=Direct`**: it logs in to a Server with the normal homebrew login. That means `RPTL`, a challenge answered with a hash of the passphrase, its configuration, then `RPTPING` keepalives. This is `LOGIN: HBP`.
+- **`Type=Gateway`** (MMDVMHost's default): it talks to a DMRGateway on the same machine. There is no login and no password. It sends traffic straight away, and every 10 s a `DMRC` packet with its ID and configuration. DMRGateway then logs in to the real Servers itself, with their passphrases. This link was designed for `127.0.0.1`, not for the internet.
+
+`LOGIN: DMRC` lets a Server stand in for that DMRGateway, so a `Type=Gateway` MMDVMHost can point straight at it. Besides having no authentication, it has these problems:
+
+- **MMDVMHost ignores everything the Server sends it except traffic.** It never sees a refusal, never notices the Server is gone, and keeps sending every 10 s.
+- **Some of what it sends can't be used.** Its talker-alias and position packets carry no repeater ID, so they are dropped.
+- **It is a dead end.** MMDVMHost has sent `DMRC` only from late 2020 to mid-2026. From 2026-07 it sends a bare `DMRP` with no repeater ID in its place, which can't log in here at all.
+
+**Do this instead.** Either one gives you a normal, password-protected `LOGIN: HBP` login:
+
+- **Run DMRGateway** next to MMDVMHost (Pi-Star includes it). This works with every MMDVMHost version.
+- **Set MMDVMHost to `Type=Direct`** with the Server's passphrase. This works with MMDVMHost builds from 2020-12 to early 2026, which still have direct mode.
+
+**If you must use it:**
+
+- **Give it a system of its own.** Use its own section and `PORT`, with only the repeaters that need it. A system is either `HBP` or `DMRC`, never both:
+  - A `LOGIN: HBP` system refuses every `DMRC` packet.
+  - A `LOGIN: DMRC` system refuses every homebrew login.
+
+  So a forged `DMRC` can never touch a repeater that logged in with a passphrase.
+- **List your repeaters in `REG_ACL`** as `PERMIT:<id>,<id>`. If neither this system's `REG_ACL` nor the `[GLOBAL]` one is a `PERMIT` list of IDs, HBlink logs a loud warning at every startup. `PERMIT:ALL` and any `DENY` list count as open.
+- **Keep `PING_TIME` × `MAX_MISSED` well above 10 s.** The `DMRC` re-send is the only keepalive. The defaults (5 × 3 = 15 s) leave 5 s of margin. 10 s or less drops every repeater between its keepalives.
+- **Expect a repeater that changes IP address to drop out briefly.** Packets from its new address are ignored until its old registration times out (`PING_TIME` × `MAX_MISSED`), and then it logs in again from the new address. A new port on the same address is followed at once.
+
+> ⚠️ **Upgrading from an older HBlink:** every `SERVER` system used to accept `DMRC` logins. Now only a `LOGIN: DMRC` system does. A Gateway-mode MMDVMHost that connected before is refused with a log warning that names the fix.
 
 ### `MODE: OUTBOUND` (be a Client)
 
