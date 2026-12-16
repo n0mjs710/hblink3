@@ -27,7 +27,7 @@ import hblink
 # temporarily lowers the level within its own context).
 logging.getLogger('hblink').setLevel(logging.CRITICAL)
 from dmr_utils3.utils import bytes_3, bytes_4
-from const import RPTL, RPTK, RPTC, RPTACK, MSTNAK, DMRD, HBPF_SLT_VHEAD, HBPF_SLT_VTERM
+from const import RPTL, RPTK, RPTC, RPTACK, MSTNAK, DMRD, DMRC, HBPF_SLT_VHEAD, HBPF_SLT_VTERM
 
 CFG = config.build_config(os.path.join(_HERE, 'harness.cfg'))
 
@@ -151,6 +151,68 @@ class TestPeerEvents(unittest.TestCase):
         disc = [c for c in cap if c[2] == 'disconnected']
         self.assertEqual(len(disc), 1)
         self.assertEqual(disc[0][1], 312000)
+
+
+class TestDmrcLogin(unittest.TestCase):
+    """MMDVMHost's direct DMRC login: the config re-send every ~10 s is the keepalive.
+    VE7RUC (2026-12-15, the first MMDVM repeater) flapped every ~20 s on a
+    MAX_REPEATERS: 1 system because each re-send was counted as a new repeater."""
+
+    # The PDU VE7RUC sent (Pi-Star 4 MMDVMHost 20240210), padded to full length.
+    PDU = bhex('444d524300049cb55645375255432020343435303735303030343430303735303030303130313332303234303231305f505334') + b' ' * 80
+    PID = bytes_4(302261)
+
+    def _server(self, max_repeaters=1):
+        import copy
+        cfg = copy.deepcopy(CFG)
+        cfg['SYSTEMS']['SERVER-1']['MAX_REPEATERS'] = max_repeaters
+        captured = []
+
+        class Rep:
+            def send_peer(self, system, radio_id, action, info=None):
+                captured.append((system, radio_id, action))
+
+        srv = hblink.HBSYSTEM('SERVER-1', cfg, Rep())
+        srv.transport = MockDatagramTransport()
+        return srv, captured
+
+    def test_login(self):
+        srv, cap = self._server()
+        srv.datagram_received(self.PDU, ('203.0.113.5', 33536))
+        self.assertIn(self.PID, srv._repeaters)
+        self.assertEqual(srv._repeaters[self.PID]['CALLSIGN'], b'VE7RUC  ')
+        self.assertEqual([c[2] for c in cap], ['connected'])
+        self.assertEqual(srv.transport.sent, [])               # no NAK
+
+    def test_resend_is_a_keepalive_not_a_second_repeater(self):
+        srv, cap = self._server()
+        addr = ('203.0.113.5', 33536)
+        srv.datagram_received(self.PDU, addr)
+        connected = srv._repeaters[self.PID]['CONNECTED']
+        srv._repeaters[self.PID]['LAST_PING'] = 0               # as if 10 s ago and more
+        srv.datagram_received(self.PDU, addr)
+        r = srv._repeaters[self.PID]
+        self.assertEqual(srv.transport.sent, [])                # not NAK'd
+        self.assertGreater(r['LAST_PING'], 0)                   # liveness refreshed
+        self.assertEqual(r['PINGS_RECEIVED'], 1)
+        self.assertEqual(r['CONNECTED'], connected)             # uptime keeps counting
+        srv.server_maintenance_loop()
+        self.assertIn(self.PID, srv._repeaters)                 # not timed out
+        self.assertEqual([c[2] for c in cap], ['connected'])
+
+    def test_resend_from_a_new_port_follows_it(self):
+        srv, _ = self._server()
+        srv.datagram_received(self.PDU, ('203.0.113.5', 33536))
+        srv.datagram_received(self.PDU, ('203.0.113.5', 40000))
+        self.assertEqual(srv._repeaters[self.PID]['SOCKADDR'], ('203.0.113.5', 40000))
+
+    def test_a_second_repeater_is_still_refused(self):
+        srv, _ = self._server()
+        srv.datagram_received(self.PDU, ('203.0.113.5', 33536))
+        other = self.PDU[:4] + bytes_4(302262) + self.PDU[8:]
+        srv.datagram_received(other, ('203.0.113.9', 33536))
+        self.assertNotIn(bytes_4(302262), srv._repeaters)
+        self.assertEqual(srv.transport.sent[-1][0][:6], MSTNAK)
 
 
 class TestPingQuality(unittest.TestCase):

@@ -675,49 +675,57 @@ class HBSYSTEM(asyncio.DatagramProtocol):
                     logger.warning('(%s) Repeater info from Radio ID that has not logged in: %s', self._system, int_id(_peer_id))
 
         elif _command == DMRC:
+            # MMDVMHost's direct "DMRC" login: no RPTL/RPTK/RPTC exchange and no
+            # RPTPING. The repeater re-sends its DMRC config every ~10 s, and that
+            # re-send is its keepalive. So a repeater already registered is checked
+            # first: counting it against MAX_REPEATERS (as before) NAK'd every
+            # keepalive of the only repeater on a MAX_REPEATERS: 1 system, which then
+            # timed out and logged in again every ~20 s.
             _peer_id = _data[4:8]
-            # Check to see if we've reached the maximum number of allowed repeaters
-            if len(self._repeaters) < self._config['MAX_REPEATERS']:
-                # Check for valid Radio ID
-                if acl_check(_peer_id, self._CONFIG['GLOBAL']['REG_ACL']) and acl_check(_peer_id, self._config['REG_ACL']):
-                    if _peer_id in self._repeaters:
-                        #    and self._repeaters[_peer_id][CONNECTED] == 'YES' \
-                        #    and self._repeaters[_peer_id][SOCKADDR] == _sockaddr:
-                        self._repeaters[_peer_id]['PINGS_RECEIVED'] += 1
-                        self._repeaters[_peer_id]['LAST_PING'] = time()
-                        logger.debug('(%s) Received DMRC update from repeater %s (%s)', self._system, self._repeaters[_peer_id]['CALLSIGN'], int_id(_peer_id))
-                    else:
-                        # Build the configuration data structure for the repeater
-                        self._repeaters.update({_peer_id: {
-                            'CONNECTION': 'YES',
-                            'CONNECTED': time(),
-                            'PINGS_RECEIVED': 0,
-                            'LAST_PING': time(),
-                            'SOCKADDR': _sockaddr,
-                            'IP': _sockaddr[0],
-                            'PORT': _sockaddr[1],
-                            'SALT': 0,
-                            'RADIO_ID': str(int(ahex(_peer_id), 16)),
-                            'CALLSIGN': _data[8:16],
-                            'RX_FREQ': _data[16:25],
-                            'TX_FREQ': _data[25:34],
-                            'TX_POWER': _data[34:36],
-                            'COLORCODE': _data[36:38],
-                            'LATITUDE': b'',
-                            'LONGITUDE': b'',
-                            'HEIGHT': b'',
-                            'LOCATION': b'',
-                            'DESCRIPTION': '',
-                            'SLOTS': bytes([_data[38]]),
-                            'URL': b'',
-                            'SOFTWARE_ID': _data[39:79],
-                            'PACKAGE_ID': _data[79:119],
-                        }})
-
-                        logger.info('(%s) DMRC login from %s. DMRC HBP PDU: %s', self._system, int_id(_peer_id), ahex(_data))
-                else:
-                    self.transport.sendto(b''.join([MSTNAK, _peer_id]), _sockaddr)
-                    logger.warning('(%s) Invalid DMRC Login or Update from %s Radio ID: %s Denied by Registation ACL', self._system, _sockaddr[0], int_id(_peer_id))
+            if not (acl_check(_peer_id, self._CONFIG['GLOBAL']['REG_ACL']) and acl_check(_peer_id, self._config['REG_ACL'])):
+                self.transport.sendto(b''.join([MSTNAK, _peer_id]), _sockaddr)
+                logger.warning('(%s) Invalid DMRC Login or Update from %s Radio ID: %s Denied by Registation ACL', self._system, _sockaddr[0], int_id(_peer_id))
+            elif _peer_id in self._repeaters:
+                _this_repeater = self._repeaters[_peer_id]
+                _now = time()
+                if _this_repeater['SOCKADDR'] != _sockaddr:
+                    # Its NAT mapping moved: follow it, or our traffic goes to the old port.
+                    logger.info('(%s) DMRC repeater %s (%s) moved from %s:%s to %s:%s', self._system,
+                                _this_repeater['CALLSIGN'], int_id(_peer_id), _this_repeater['IP'],
+                                _this_repeater['PORT'], _sockaddr[0], _sockaddr[1])
+                    _this_repeater.update({'SOCKADDR': _sockaddr, 'IP': _sockaddr[0], 'PORT': _sockaddr[1]})
+                self._note_ping(_peer_id, _now, _this_repeater['LAST_PING'])
+                _this_repeater['PINGS_RECEIVED'] += 1
+                _this_repeater['LAST_PING'] = _now
+                logger.debug('(%s) Received DMRC update from repeater %s (%s)', self._system, _this_repeater['CALLSIGN'], int_id(_peer_id))
+            elif len(self._repeaters) < self._config['MAX_REPEATERS']:
+                self._repeaters.update({_peer_id: {
+                    'CONNECTION': 'YES',
+                    'CONNECTED': time(),
+                    'PINGS_RECEIVED': 0,
+                    'LAST_PING': time(),
+                    'SOCKADDR': _sockaddr,
+                    'IP': _sockaddr[0],
+                    'PORT': _sockaddr[1],
+                    'SALT': 0,
+                    'RADIO_ID': str(int(ahex(_peer_id), 16)),
+                    'CALLSIGN': _data[8:16],
+                    'RX_FREQ': _data[16:25],
+                    'TX_FREQ': _data[25:34],
+                    'TX_POWER': _data[34:36],
+                    'COLORCODE': _data[36:38],
+                    'LATITUDE': b'',
+                    'LONGITUDE': b'',
+                    'HEIGHT': b'',
+                    'LOCATION': b'',
+                    'DESCRIPTION': '',
+                    'SLOTS': bytes([_data[38]]),
+                    'URL': b'',
+                    'SOFTWARE_ID': _data[39:79],
+                    'PACKAGE_ID': _data[79:119],
+                }})
+                logger.info('(%s) DMRC login from %s. DMRC HBP PDU: %s', self._system, int_id(_peer_id), ahex(_data))
+                self.report_peer_deltas()   # report the new peer immediately, as RPTC does
             else:
                 self.transport.sendto(b''.join([MSTNAK, _peer_id]), _sockaddr)
                 logger.warning('(%s) Invalid DMRC Login from %s Radio ID: %s Denied, Maximum number of repeaters exceeded', self._system, _sockaddr[0], int_id(_peer_id))
