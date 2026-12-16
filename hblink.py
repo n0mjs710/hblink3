@@ -81,6 +81,18 @@ REPORT_RESYNC_SECONDS = 60
 # repeater's ping cadence (median) before any loss is counted.
 PING_WARMUP = 4
 
+# A refused packet that its sender will keep sending (a DMRC every 10 s, an HBP login
+# on a DMRC system) is logged once per source IP and reason every REFUSE_LOG_INTERVAL
+# seconds, not every time. The record is cleared when it reaches REFUSE_LOG_MAX
+# entries, so a flood from spoofed addresses cannot grow it without bound.
+REFUSE_LOG_INTERVAL = 600
+REFUSE_LOG_MAX = 1024
+
+# MMDVMHost's DMRC packet: "DMRC", repeater ID, then callsign (8), RX and TX
+# frequency (9 each), power (2), color code (2), slots (1), version (40) and
+# software (40). MMDVMHost's CDMRGatewayNetwork::writeConfig, 2020-12 to 2026-07.
+DMRC_LEN = 119
+
 # Golay(20,8) slot type for a colour code and data type, as the 20 bits that sit
 # either side of the sync in a DMR burst. dmr_utils3.const.SLOT_TYPE has these
 # precomputed but only for colour code 1, and an XLX system uses whatever colour
@@ -264,10 +276,16 @@ class HBSYSTEM(asyncio.DatagramProtocol):
             self._repeaters = self._CONFIG['SYSTEMS'][self._system]['REPEATERS']
             self._reported_peers = set()   # peer ids last reported 'connected' to the dashboard
             self._ping_q = {}              # peer id -> [recv, missed, last_t]: decaying ping-quality state
+            self._refused = {}             # (source IP, reason) -> when last logged; see _refuse
             self.send_system = self.send_repeaters
             self.maintenance_loop = self.server_maintenance_loop
-            self.datagram_received = self.server_datagram_received
             self.dereg = self.server_dereg
+            # Chosen once here, so neither kind of system tests its login type per packet.
+            if self._config.get('LOGIN', 'HBP') == 'DMRC':
+                self.datagram_received = self.dmrc_server_datagram_received
+                self._warn_dmrc_system()
+            else:
+                self.datagram_received = self.server_datagram_received
 
         elif self._config['MODE'] == 'OUTBOUND':
             self._stats = self._config['STATS']
@@ -675,52 +693,11 @@ class HBSYSTEM(asyncio.DatagramProtocol):
                     logger.warning('(%s) Repeater info from Radio ID that has not logged in: %s', self._system, int_id(_peer_id))
 
         elif _command == DMRC:
-            _peer_id = _data[4:8]
-            # Check to see if we've reached the maximum number of allowed repeaters
-            if len(self._repeaters) < self._config['MAX_REPEATERS']:
-                # Check for valid Radio ID
-                if acl_check(_peer_id, self._CONFIG['GLOBAL']['REG_ACL']) and acl_check(_peer_id, self._config['REG_ACL']):
-                    if _peer_id in self._repeaters:
-                        #    and self._repeaters[_peer_id][CONNECTED] == 'YES' \
-                        #    and self._repeaters[_peer_id][SOCKADDR] == _sockaddr:
-                        self._repeaters[_peer_id]['PINGS_RECEIVED'] += 1
-                        self._repeaters[_peer_id]['LAST_PING'] = time()
-                        logger.debug('(%s) Received DMRC update from repeater %s (%s)', self._system, self._repeaters[_peer_id]['CALLSIGN'], int_id(_peer_id))
-                    else:
-                        # Build the configuration data structure for the repeater
-                        self._repeaters.update({_peer_id: {
-                            'CONNECTION': 'YES',
-                            'CONNECTED': time(),
-                            'PINGS_RECEIVED': 0,
-                            'LAST_PING': time(),
-                            'SOCKADDR': _sockaddr,
-                            'IP': _sockaddr[0],
-                            'PORT': _sockaddr[1],
-                            'SALT': 0,
-                            'RADIO_ID': str(int(ahex(_peer_id), 16)),
-                            'CALLSIGN': _data[8:16],
-                            'RX_FREQ': _data[16:25],
-                            'TX_FREQ': _data[25:34],
-                            'TX_POWER': _data[34:36],
-                            'COLORCODE': _data[36:38],
-                            'LATITUDE': b'',
-                            'LONGITUDE': b'',
-                            'HEIGHT': b'',
-                            'LOCATION': b'',
-                            'DESCRIPTION': '',
-                            'SLOTS': bytes([_data[38]]),
-                            'URL': b'',
-                            'SOFTWARE_ID': _data[39:79],
-                            'PACKAGE_ID': _data[79:119],
-                        }})
-
-                        logger.info('(%s) DMRC login from %s. DMRC HBP PDU: %s', self._system, int_id(_peer_id), ahex(_data))
-                else:
-                    self.transport.sendto(b''.join([MSTNAK, _peer_id]), _sockaddr)
-                    logger.warning('(%s) Invalid DMRC Login or Update from %s Radio ID: %s Denied by Registation ACL', self._system, _sockaddr[0], int_id(_peer_id))
-            else:
-                self.transport.sendto(b''.join([MSTNAK, _peer_id]), _sockaddr)
-                logger.warning('(%s) Invalid DMRC Login from %s Radio ID: %s Denied, Maximum number of repeaters exceeded', self._system, _sockaddr[0], int_id(_peer_id))
+            # MMDVMHost's DMRGateway link (Type=Gateway), sent here in place of an HBP
+            # login. It carries no password, so only a LOGIN: DMRC system takes it.
+            self._refuse(_sockaddr, 'DMRC packet (MMDVMHost Type=Gateway, no password) from %s:%s Radio ID: %s refused: this system is LOGIN: HBP. '
+                         'Use DMRGateway, or MMDVMHost Type=Direct with the PASSPHRASE (LOGIN: DMRC is possible but discouraged; see CONFIGURING.md)',
+                         _sockaddr[0], _sockaddr[1], int_id(_data[4:8]))
 
         elif _command == RPTP:    # RPTPing -- repeater is pinging us
                 _peer_id = _data[7:11]
@@ -753,8 +730,129 @@ class HBSYSTEM(asyncio.DatagramProtocol):
                 _rf_src = _data[8:11]
                 logger.info('(%s) Recieved DMR Talker Alias from repeater %s, subscriber %s', self._system, self._repeaters[_peer_id]['CALLSIGN'], int_id(_rf_src))
 
+        elif _command == DMRP:
+            self._refuse(_sockaddr, 'DMRP packet from %s:%s refused: MMDVMHost (Type=Gateway) expects a DMRGateway here, not an HBP server. '
+                         'Use DMRGateway', _sockaddr[0], _sockaddr[1])
+
         else:
             logger.error('(%s) Unrecognized command. Raw HBP PDU: %s', self._system, ahex(_data))
+
+    # Aliased in __init__ to datagram_received if system is a LOGIN: DMRC server.
+    #
+    # MMDVMHost's DMRGateway link (Type=Gateway) pointed at us in place of a DMRGateway.
+    # There is no login: from start-up MMDVMHost sends DMRD, and every 10 s a DMRC
+    # packet with its ID and config, which is also its only keepalive. It sends no
+    # RPTPING and ignores everything we send it but DMRD, MSTNAK included, so refusals
+    # are logged here and not answered. Its DMRA and DMRG (talker alias, position)
+    # carry no repeater ID and are not used. HBP login packets are refused: a system
+    # is HBP or DMRC, never both, so password logins never share a system with these.
+    def dmrc_server_datagram_received(self, _data, _sockaddr):
+        _command = _data[:4]
+        if _command == DMRD:
+            self.server_datagram_received(_data, _sockaddr)
+        elif _command == DMRC:
+            self._dmrc_received(_data, _sockaddr)
+        elif _command == DMRA or _command == DMRG:
+            pass
+        elif _command == DMRP:
+            self._refuse(_sockaddr, 'DMRP packet from %s:%s refused: MMDVMHost from 2026-07 on sends DMRP, which carries no repeater ID, '
+                         'in place of DMRC, and cannot log in here. Use DMRGateway', _sockaddr[0], _sockaddr[1])
+        else:
+            if _command == RPTL:
+                self.transport.sendto(b''.join([MSTNAK, _data[4:8]]), _sockaddr)
+            self._refuse(_sockaddr, 'HBP packet from %s:%s refused: this system is LOGIN: DMRC and takes only MMDVMHost DMRC logins. Raw PDU: %s',
+                         _sockaddr[0], _sockaddr[1], ahex(_data[:12]))
+
+    def _dmrc_received(self, _data, _sockaddr):
+        _peer_id = _data[4:8]
+        if len(_data) < DMRC_LEN:
+            self._refuse(_sockaddr, 'DMRC packet of %s bytes from %s:%s refused: expected %s', len(_data), _sockaddr[0], _sockaddr[1], DMRC_LEN)
+            return
+        if not (acl_check(_peer_id, self._CONFIG['GLOBAL']['REG_ACL']) and acl_check(_peer_id, self._config['REG_ACL'])):
+            self._refuse(_sockaddr, 'DMRC login from %s:%s Radio ID: %s denied by registration ACL', _sockaddr[0], _sockaddr[1], int_id(_peer_id))
+            return
+
+        _this_repeater = self._repeaters.get(_peer_id)
+        if _this_repeater is not None:
+            # A re-send from a registered repeater: its keepalive.
+            if _this_repeater['SOCKADDR'] != _sockaddr:
+                if _this_repeater['IP'] != _sockaddr[0]:
+                    # Anyone can send a DMRC with any ID, so a new IP address does not
+                    # take a repeater over. A repeater that has really moved logs in
+                    # again from its new address once the old registration times out.
+                    self._refuse(_sockaddr, 'DMRC from %s:%s for repeater %s (%s), registered from %s, ignored. If it has moved, '
+                                 'it logs in again from the new address when the old one times out', _sockaddr[0], _sockaddr[1],
+                                 _this_repeater['CALLSIGN'], int_id(_peer_id), _this_repeater['IP'])
+                    return
+                # Same address, new port: its NAT mapping moved. Follow it, or our
+                # traffic goes to the old port.
+                logger.info('(%s) DMRC repeater %s (%s) moved from port %s to %s', self._system,
+                            _this_repeater['CALLSIGN'], int_id(_peer_id), _this_repeater['PORT'], _sockaddr[1])
+                _this_repeater.update({'SOCKADDR': _sockaddr, 'PORT': _sockaddr[1]})
+            _now = time()
+            self._note_ping(_peer_id, _now, _this_repeater['LAST_PING'])
+            _this_repeater['PINGS_RECEIVED'] += 1
+            _this_repeater['LAST_PING'] = _now
+            logger.debug('(%s) Received DMRC keepalive from repeater %s (%s)', self._system, _this_repeater['CALLSIGN'], int_id(_peer_id))
+            return
+
+        if len(self._repeaters) >= self._config['MAX_REPEATERS']:
+            self._refuse(_sockaddr, 'DMRC login from %s:%s Radio ID: %s denied: maximum number of repeaters reached', _sockaddr[0], _sockaddr[1], int_id(_peer_id))
+            return
+
+        _now = time()
+        self._repeaters[_peer_id] = {
+            'CONNECTION': 'YES',
+            'CONNECTED': _now,
+            'PINGS_RECEIVED': 0,
+            'LAST_PING': _now,
+            'SOCKADDR': _sockaddr,
+            'IP': _sockaddr[0],
+            'PORT': _sockaddr[1],
+            'SALT': 0,
+            'RADIO_ID': str(int(ahex(_peer_id), 16)),
+            'CALLSIGN': _data[8:16],
+            'RX_FREQ': _data[16:25],
+            'TX_FREQ': _data[25:34],
+            'TX_POWER': _data[34:36],
+            'COLORCODE': _data[36:38],
+            'LATITUDE': b'',
+            'LONGITUDE': b'',
+            'HEIGHT': b'',
+            'LOCATION': b'',
+            'DESCRIPTION': '',
+            'SLOTS': _data[38:39],
+            'URL': b'',
+            'SOFTWARE_ID': _data[39:79],
+            'PACKAGE_ID': _data[79:119],
+        }
+        logger.info('(%s) DMRC login (no password) from repeater %s (%s) at %s:%s', self._system,
+                    _data[8:16], int_id(_peer_id), _sockaddr[0], _sockaddr[1])
+        logger.debug('(%s) DMRC PDU: %s', self._system, ahex(_data))
+        self.report_peer_deltas()   # report the new peer immediately, as RPTC does
+
+    # Log a refusal that its sender will repeat, at most once per source IP and reason
+    # every REFUSE_LOG_INTERVAL seconds. _msg is a constant format string, and is the reason.
+    def _refuse(self, _sockaddr, _msg, *_args):
+        _key = (_sockaddr[0], _msg)
+        _now = time()
+        if _now - self._refused.get(_key, 0) < REFUSE_LOG_INTERVAL:
+            return
+        if len(self._refused) >= REFUSE_LOG_MAX:
+            self._refused.clear()
+        self._refused[_key] = _now
+        logger.warning('(%s) ' + _msg + ' (repeats from this address not logged for %s min)',
+                       self._system, *_args, REFUSE_LOG_INTERVAL // 60)
+
+    def _warn_dmrc_system(self):
+        logger.warning('(%s) LOGIN: DMRC. Repeaters log in to this system with no password and no challenge, '
+                       'so anyone who can send a packet with a spoofed source address can register an ID and send '
+                       'traffic. PASSPHRASE is not used. This is discouraged; see CONFIGURING.md', self._system)
+        if not (config.reg_acl_names_peers(self._CONFIG['GLOBAL']['REG_ACL'])
+                or config.reg_acl_names_peers(self._config['REG_ACL'])):
+            logger.warning('(%s) *** LOGIN: DMRC WITH AN OPEN REG_ACL. Neither this system\'s REG_ACL nor the GLOBAL '
+                           'one is a PERMIT list of radio IDs, so ANYONE ON THE INTERNET CAN REGISTER ON THIS SYSTEM '
+                           'AND SEND TRAFFIC. Set REG_ACL: PERMIT:<your repeater IDs> ***', self._system)
 
     # Aliased in __init__ to datagram_received if system is an outbound client
     def outbound_datagram_received(self, _data, _sockaddr):

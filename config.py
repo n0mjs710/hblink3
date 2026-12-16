@@ -205,6 +205,35 @@ def _parse_obp_passphrase(_config, _section):
                  'the maximum is {}.'.format(_section, len(_passphrase), OBP_PASSPHRASE_MAX))
     return bytes(_passphrase, 'utf-8')
 
+# LOGIN on a SERVER system: how its repeaters log in. HBP (the default) is the
+# homebrew login: RPTL, a salted SHA256 of PASSPHRASE in RPTK, RPTC, then RPTPING.
+# DMRC accepts MMDVMHost's DMRGateway link instead: an unauthenticated "DMRC"
+# config packet every 10 s and nothing else. It has no password and no challenge,
+# so it is discouraged; see CONFIGURING.md. A system is one or the other, never
+# both, so repeaters that log in with a password never share a system with
+# repeaters that do not.
+LOGIN_TYPES = ('HBP', 'DMRC')
+
+def _parse_login(_config, _section):
+    _mode = _config.get(_section, 'MODE')
+    if not _config.has_option(_section, 'LOGIN'):
+        return 'HBP'
+    _login = _config.get(_section, 'LOGIN').strip().upper()
+    if _mode != 'SERVER':
+        sys.exit('CONFIGURATION ERROR: system "{}" is MODE {} but sets LOGIN. LOGIN is only '
+                 'read on a MODE: SERVER system.'.format(_section, _mode))
+    if _login not in LOGIN_TYPES:
+        sys.exit('CONFIGURATION ERROR: LOGIN for system "{}" is "{}"; it must be HBP or DMRC.'
+                 .format(_section, _config.get(_section, 'LOGIN')))
+    return _login
+
+# True when a built REG_ACL is a PERMIT list that names peers, rather than one that
+# admits every peer ID (PERMIT:ALL, an empty ACL) or a DENY list, which admits
+# every ID it does not name.
+def reg_acl_names_peers(_acl):
+    _action, _singles, _starts, _ends = _acl
+    return _action and not (_starts == (const.ID_MIN,) and _ends == (const.PEER_MAX,))
+
 def build_config(_config_file):
     config = configparser.ConfigParser()
 
@@ -275,6 +304,7 @@ def build_config(_config_file):
 
             elif config.getboolean(section, 'ENABLED'):
                 _reject_legacy_xlx(config, section)
+                _login = _parse_login(config, section)
                 if config.get(section, 'MODE') == 'OUTBOUND':
                     CONFIG['SYSTEMS'].update({section: {
                         'MODE': config.get(section, 'MODE'),
@@ -329,7 +359,10 @@ def build_config(_config_file):
                         'MAX_REPEATERS': config.getint(section, 'MAX_REPEATERS'),
                         'IP': getaddrinfo(config.get(section, 'IP'), 0)[0][4][0],
                         'PORT': config.getint(section, 'PORT'),
-                        'PASSPHRASE': bytes(config.get(section, 'PASSPHRASE'), 'utf-8'),
+                        'LOGIN': _login,
+                        # Not used by a LOGIN: DMRC system, so it may be left out there.
+                        'PASSPHRASE': bytes(config.get(section, 'PASSPHRASE', fallback='') if _login == 'DMRC'
+                                            else config.get(section, 'PASSPHRASE'), 'utf-8'),
                         'GROUP_HANGTIME': config.getint(section, 'GROUP_HANGTIME'),
                         'USE_ACL': config.getboolean(section, 'USE_ACL'),
                         'REG_ACL': config.get(section, 'REG_ACL'),
