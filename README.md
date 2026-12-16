@@ -8,11 +8,12 @@ HBlink3 is an open-source implementation of the DMR **HomeBrew Repeater Protocol
 >
 > Many networks will want both. KS-DMR runs HBlink4 for DMRGateway-connected hotspots and repeaters, and HBlink3 for the repeaters it owns and links.
 
-> ⚠️ **Upgrading? Two breaking config changes to know about.**
+> ⚠️ **Upgrading? Three breaking config changes to know about.**
 > 1. **OpenBridge routing moved** — `MODE: OPENBRIDGE` systems are no longer inline `BRIDGES` members in `rules.py`; they now live in a dedicated **`OBP_BRIDGES`** table. Old configs stop with a clear startup error. Run **`python tools/migrate_obp_rules.py`** to convert your `rules.py` automatically, or see [CONFIGURING.md](CONFIGURING.md#obp_bridges).
 > 2. **System modes renamed** — `MASTER`→**`SERVER`** and `PEER`/`CLIENT`→**`OUTBOUND`** (`OPENBRIDGE` unchanged). Update the `MODE:` line of each stanza in `hblink.cfg`.
+> 3. **MMDVMHost `DMRC` connections are off by default.** MMDVMHost repeaters in `Type=Gateway` mode, connecting straight to HBlink3 without DMRGateway, are now refused. They can be accepted only on a `SERVER` system of their own with `LOGIN: DMRC`, which has **no password** and is strongly discouraged. **`LOGIN: DMRC` is transitional and will be removed in a future release.** MMDVMHost stopped sending `DMRC` in build 20260713, so the move to DMRGateway is coming anyway. See [CONFIGURING.md](CONFIGURING.md#login-dmrc-mmdvmhost-gateway-mode-logins-discouraged).
 >
-> Your `hblink.cfg`/`rules.py` are git-ignored, so a `git pull` won't touch them — but the new code won't accept the old values. Non-OpenBridge configs need only change (2).
+> Your `hblink.cfg`/`rules.py` are git-ignored, so a `git pull` won't touch them — but the new code won't accept the old values. Non-OpenBridge configs need only change (2); change (3) matters only if MMDVMHost repeaters connect without DMRGateway.
 
 ## Applications
 

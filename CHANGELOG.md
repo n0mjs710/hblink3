@@ -24,7 +24,9 @@ and HBlink3 warns at startup that it is unauthenticated, and louder still if its
 - A new port on the same address is followed. A new IP address can't take a repeater
   over: the repeater logs in again from there once the old registration times out.
 
-`LOGIN: DMRC` is strongly discouraged; see CONFIGURING.md.
+`LOGIN: DMRC` is strongly discouraged, and it is transitional: it will be removed
+in a future release, once MMDVMHost builds older than 20260713 (the last that send
+`DMRC`) have fallen out of use. See CONFIGURING.md.
 
 **Action required** only if MMDVMHost repeaters connect to you in `Type=Gateway`
 mode. Move them to DMRGateway or `Type=Direct` with the passphrase, or, if you must,

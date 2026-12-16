@@ -142,6 +142,9 @@ You are the Server; Clients (repeaters, hotspots, or another HBlink acting as a 
 > **no authentication**. Anyone who can send a UDP packet with a forged source address can
 > register any radio ID your `REG_ACL` allows and inject traffic into your bridges, without
 > ever receiving a reply. Radio IDs are public.
+>
+> **`LOGIN: DMRC` is transitional and will be removed in a future release**, once MMDVMHost
+> builds older than 20260713 (the last that send `DMRC`) have fallen out of use.
 
 MMDVMHost has two ways to send DMR to a network:
 
