@@ -5,6 +5,16 @@ baseline of the current state rather than enumerating the project's full history
 
 ## [Unreleased]
 
+### Dashboard no longer sticks on "disconnected"
+
+Every week or two, the dashboard would show HBlink3 as disconnected and stay that
+way until it was restarted, with nothing in either log. If a browser opened or
+closed the page while an update was going out to the browsers, the dashboard's
+HBlink3 feed crashed. It dropped the connection and never reconnected, and the
+crash went unlogged. The broadcast now tolerates browsers coming and going. An
+event that can't be processed is logged and skipped, any other feed error is
+logged and reconnects, and a background task that exits is logged.
+
 ### DMRC logins only on a `LOGIN: DMRC` system
 
 MMDVMHost's `DMRC` packet is its link to a DMRGateway on the same machine

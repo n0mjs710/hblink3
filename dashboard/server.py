@@ -236,7 +236,10 @@ def enrich_bridges(bridges):
 
 async def broadcast(obj):
     dead = set()
-    for ws in STATE.clients:
+    # Iterate a snapshot: each send yields, and a browser connecting or leaving
+    # meanwhile mutates STATE.clients. Iterating the live set then raises
+    # "Set changed size during iteration", which used to kill the feed task.
+    for ws in list(STATE.clients):
         try:
             await ws.send_json(obj)
         except Exception:
@@ -362,8 +365,15 @@ async def hblink_feed():
                     await handle_event(json.loads(line))
                 except json.JSONDecodeError:
                     logger.warning('bad JSON line from HBlink3: %r', line[:120])
+                except Exception:
+                    # One event we can't process must not take the feed down.
+                    logger.exception('error handling HBlink3 event: %r', line[:120])
         except (ConnectionRefusedError, OSError) as e:
             logger.warning('HBlink3 feed unavailable (%s); retrying', e)
+        except Exception:
+            # Anything else would end this task silently and leave the dashboard
+            # stuck "disconnected" until restarted. Log it and reconnect instead.
+            logger.exception('HBlink3 feed error; reconnecting')
         finally:
             if writer is not None:
                 try:
@@ -390,6 +400,16 @@ async def reap_streams():
             logger.debug('reaped %d stale stream(s)', len(stale))
 
 
+def _report_task_exit(task):
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.error('background task %s died', task.get_coro().__name__, exc_info=exc)
+    else:
+        logger.error('background task %s exited unexpectedly', task.get_coro().__name__)
+
+
 @asynccontextmanager
 async def lifespan(app):
     await asyncio.to_thread(_download_aliases)
@@ -397,6 +417,10 @@ async def lifespan(app):
     refresher = asyncio.create_task(_alias_refresh_loop())
     feed      = asyncio.create_task(hblink_feed())
     reaper    = asyncio.create_task(reap_streams())
+    # These loops never return. Because we hold references to them, asyncio
+    # never reports a crash, so report any exit here.
+    for task in (refresher, feed, reaper):
+        task.add_done_callback(_report_task_exit)
     yield
     feed.cancel()
     reaper.cancel()
