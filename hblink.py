@@ -966,6 +966,14 @@ class HBSYSTEM(asyncio.DatagramProtocol):
                         self._stats['CONNECTION'] = 'NO'
                         logger.error('(%s) Server ACK Contained wrong ID - Connection Reset', self._system)
 
+            elif _data.startswith(RPTSBKN):
+                # Site beacon requests are for RF repeaters. A bridge has no RF
+                # transmitter and must not count this as a keepalive response.
+                if len(_data) != 11 or _data[7:] != self._config['RADIO_ID']:
+                    logger.warning('(%s) Ignoring RPTSBKN with invalid length or radio ID', self._system)
+                    return
+                logger.debug('(%s) Received RPTSBKN site beacon request', self._system)
+
             elif _command == MSTP:    # Actually MSTPONG -- a reply to RPTPING (sent by outbound client)
                 _peer_id = _data[7:11]
                 if self._config['LOOSE'] or _peer_id == self._config['RADIO_ID']: # Validate the Radio_ID unless using loose validation
