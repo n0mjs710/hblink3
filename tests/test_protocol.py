@@ -738,6 +738,31 @@ class TestTransportSend(unittest.TestCase):
         # NETWORK_ID was written into the peer-id slot [11:15]
         self.assertEqual(data[11:15], CFG['SYSTEMS']['OBP-1']['NETWORK_ID'])
 
+    def test_outbound_site_beacon_is_log_only(self):
+        peer = hblink.HBSYSTEM('REPEATER-1', CFG, None)
+        peer.transport = MockDatagramTransport()
+        before = peer._stats.copy()
+        packet = b'RPTSBKN' + peer._config['RADIO_ID']
+        with self.assertLogs('hblink', 'DEBUG') as logs:
+            peer.outbound_datagram_received(packet, peer._config['SERVER_SOCKADDR'])
+        self.assertEqual([r.levelno for r in logs.records], [logging.DEBUG])
+        self.assertIn('RPTSBKN', logs.output[0])
+        self.assertEqual(peer._stats, before)
+        self.assertEqual(peer.transport.sent, [])
+
+    def test_outbound_rejects_invalid_beacons_and_unknown_commands(self):
+        peer = hblink.HBSYSTEM('REPEATER-1', CFG, None)
+        addr = peer._config['SERVER_SOCKADDR']
+        packet = b'RPTSBKN' + peer._config['RADIO_ID']
+        wrong_id = packet[:-1] + bytes([packet[-1] ^ 1])
+        for data in (packet[:-1], packet + b'x', wrong_id):
+            with self.subTest(data=data), self.assertLogs('hblink', 'WARNING') as logs:
+                peer.outbound_datagram_received(data, addr)
+            self.assertIn('Ignoring RPTSBKN', logs.output[0])
+        with self.assertLogs('hblink', 'ERROR') as logs:
+            peer.outbound_datagram_received(b'RPTSXYZ' + packet[7:], addr)
+        self.assertIn('invalid command', logs.output[0])
+
     def test_outbound_send_server_uses_sendto(self):
         peer = hblink.HBSYSTEM('REPEATER-1', CFG, None)
         peer.transport = MockDatagramTransport()
